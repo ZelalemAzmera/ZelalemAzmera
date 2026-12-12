@@ -15,6 +15,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: update-stack
+  cancel-in-progress: false
+
 jobs:
   update-stack:
     runs-on: ubuntu-latest
