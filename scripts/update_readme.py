@@ -974,7 +974,6 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
         )
 
     polys_svg: list[str] = []
-    busiest_beacon_pt: tuple[float, float] | None = None
 
     for c in ordered:
         x0 = c["week"] + off
@@ -1000,31 +999,12 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
             if show_x:
                 polys_svg.append(anim_poly(pts_x_flat, pts_x, pts_x_peak, rgb_hex(r * 0.68, g * 0.68, b * 0.68), delay))
             polys_svg.append(anim_poly(pts_top_flat, pts_top, pts_top_peak, rgb_hex(r, g, b), delay))
-
-            if best_date and c["date"] == best_date:
-                busiest_beacon_pt = (sx(x0 + w_box * 0.5, y0 + w_box * 0.5), sy(x0 + w_box * 0.5, y0 + w_box * 0.5, z))
         else:
             if show_y:
                 polys_svg.append(f'<polygon points="{pts_y}" fill="{rgb_hex(r * 0.84, g * 0.84, b * 0.84)}" />')
             if show_x:
                 polys_svg.append(f'<polygon points="{pts_x}" fill="{rgb_hex(r * 0.68, g * 0.68, b * 0.68)}" />')
             polys_svg.append(f'<polygon points="{pts_top}" fill="{rgb_hex(r, g, b)}" />')
-
-    beacon_svg = ""
-    if busiest_beacon_pt:
-        bx, by = busiest_beacon_pt
-        beacon_svg = (
-            f'<g>'
-            f'<circle cx="{bx:.1f}" cy="{by - 16:.1f}" r="4" stroke="#38bdf8" stroke-width="1.3" fill="none">'
-            f'<animate attributeName="r" values="3;16" dur="2.2s" repeatCount="indefinite" />'
-            f'<animate attributeName="opacity" values="0.9;0" dur="2.2s" repeatCount="indefinite" />'
-            f'</circle>'
-            f'<g>'
-            f'<animateTransform attributeName="transform" type="translate" values="0,0;0,-5;0,0" dur="2.2s" repeatCount="indefinite" />'
-            f'<polygon points="{bx:.1f},{by - 22:.1f} {bx + 5:.1f},{by - 16.5:.1f} {bx:.1f},{by - 11:.1f} {bx - 5:.1f},{by - 16.5:.1f}" fill="#38bdf8" stroke="#f8fafc" stroke-width="0.9" />'
-            f'</g>'
-            f'</g>'
-        )
 
     # Front-edge month labels
     labels_svg: list[str] = []
@@ -1096,7 +1076,7 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
   </circle>
 
   <text x="46" y="32" fill="#f8fafc" font-size="15" font-family="Segoe UI, Ubuntu, sans-serif">
-    <tspan font-weight="700">{total:,}</tspan><tspan fill="#cbd5e1"> contributions in the last year · 3D Skyline</tspan>
+    <tspan font-weight="700">{total:,}</tspan><tspan fill="#cbd5e1"> contributions in the last year</tspan>
   </text>
 
   <!-- Corner Stats: Top-Right (1 year total + Busiest day) -->
@@ -1111,7 +1091,6 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
   <!-- 3D Isometric Skyline -->
   <g>
     {''.join(polys_svg)}
-    {beacon_svg}
     {''.join(labels_svg)}
   </g>
 
