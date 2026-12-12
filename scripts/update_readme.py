@@ -945,14 +945,7 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
     # Painter's sort back -> front
     ordered = sorted(cells, key=lambda c: (c["week"] + 0.5) * sn + (c["day"] + 0.5) * cs)
 
-    polys_svg: list[str] = []
-    for c in ordered:
-        x0 = c["week"] + off
-        y0 = c["day"] + off
-        x1 = x0 + w_box
-        y1 = y0 + w_box
-        z = c["h"]
-
+    def make_bar_faces(x0: float, y0: float, x1: float, y1: float, z: float) -> tuple[str, str, str]:
         p00z = (sx(x0, y0), sy(x0, y0, z))
         p10z = (sx(x1, y0), sy(x1, y0, z))
         p11z = (sx(x1, y1), sy(x1, y1, z))
@@ -962,16 +955,76 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
         p110 = (sx(x1, y1), sy(x1, y1, 0.0))
         p100 = (sx(x1, y0), sy(x1, y0, 0.0))
 
+        pts_y = f"{p010[0]:.1f},{p010[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
+        pts_x = f"{p100[0]:.1f},{p100[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f}"
+        pts_top = f"{p00z[0]:.1f},{p00z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
+        return pts_y, pts_x, pts_top
+
+    def anim_poly(pts_flat: str, pts_full: str, pts_peak: str, fill_hex: str, delay: float) -> str:
+        rise_begin = f"{delay:.2f}s"
+        wave_begin = f"{1.9 + delay * 1.5:.2f}s"
+        return (
+            f'<polygon points="{pts_full}" fill="{fill_hex}">'
+            f'<animate attributeName="points" begin="{rise_begin}" dur="0.75s" '
+            f'values="{pts_flat};{pts_full}" keyTimes="0;1" calcMode="spline" keySplines="0.22 1 0.36 1" fill="freeze" />'
+            f'<animate attributeName="points" begin="{wave_begin}" dur="4.5s" '
+            f'values="{pts_full};{pts_peak};{pts_full}" keyTimes="0;0.3;1" calcMode="spline" '
+            f'keySplines="0.45 0 0.55 1;0.45 0 0.55 1" repeatCount="indefinite" />'
+            f'</polygon>'
+        )
+
+    polys_svg: list[str] = []
+    busiest_beacon_pt: tuple[float, float] | None = None
+
+    for c in ordered:
+        x0 = c["week"] + off
+        y0 = c["day"] + off
+        x1 = x0 + w_box
+        y1 = y0 + w_box
+        z = c["h"]
+
         r, g, b = palette_rgb[c["level"]]
         tall = z * ce * s
-        if tall > 0.35 and w_box * cs * s > 0.35:
-            pts_y = f"{p010[0]:.1f},{p010[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
-            polys_svg.append(f'<polygon points="{pts_y}" fill="{rgb_hex(r * 0.84, g * 0.84, b * 0.84)}" />')
-        if tall > 0.35 and w_box * sn * s > 0.35:
-            pts_x = f"{p100[0]:.1f},{p100[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f}"
-            polys_svg.append(f'<polygon points="{pts_x}" fill="{rgb_hex(r * 0.68, g * 0.68, b * 0.68)}" />')
-        pts_top = f"{p00z[0]:.1f},{p00z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
-        polys_svg.append(f'<polygon points="{pts_top}" fill="{rgb_hex(r, g, b)}" />')
+        show_y = tall > 0.35 and w_box * cs * s > 0.35
+        show_x = tall > 0.35 and w_box * sn * s > 0.35
+
+        pts_y, pts_x, pts_top = make_bar_faces(x0, y0, x1, y1, z)
+        if c["count"] > 0:
+            z_peak = z * 1.22
+            pts_y_flat, pts_x_flat, pts_top_flat = make_bar_faces(x0, y0, x1, y1, 0.05)
+            pts_y_peak, pts_x_peak, pts_top_peak = make_bar_faces(x0, y0, x1, y1, z_peak)
+            delay = (c["week"] / max(1, weeks - 1)) * 1.15 + (c["day"] / 6.0) * 0.12
+
+            if show_y:
+                polys_svg.append(anim_poly(pts_y_flat, pts_y, pts_y_peak, rgb_hex(r * 0.84, g * 0.84, b * 0.84), delay))
+            if show_x:
+                polys_svg.append(anim_poly(pts_x_flat, pts_x, pts_x_peak, rgb_hex(r * 0.68, g * 0.68, b * 0.68), delay))
+            polys_svg.append(anim_poly(pts_top_flat, pts_top, pts_top_peak, rgb_hex(r, g, b), delay))
+
+            if best_date and c["date"] == best_date:
+                busiest_beacon_pt = (sx(x0 + w_box * 0.5, y0 + w_box * 0.5), sy(x0 + w_box * 0.5, y0 + w_box * 0.5, z))
+        else:
+            if show_y:
+                polys_svg.append(f'<polygon points="{pts_y}" fill="{rgb_hex(r * 0.84, g * 0.84, b * 0.84)}" />')
+            if show_x:
+                polys_svg.append(f'<polygon points="{pts_x}" fill="{rgb_hex(r * 0.68, g * 0.68, b * 0.68)}" />')
+            polys_svg.append(f'<polygon points="{pts_top}" fill="{rgb_hex(r, g, b)}" />')
+
+    beacon_svg = ""
+    if busiest_beacon_pt:
+        bx, by = busiest_beacon_pt
+        beacon_svg = (
+            f'<g>'
+            f'<circle cx="{bx:.1f}" cy="{by - 16:.1f}" r="4" stroke="#38bdf8" stroke-width="1.3" fill="none">'
+            f'<animate attributeName="r" values="3;16" dur="2.2s" repeatCount="indefinite" />'
+            f'<animate attributeName="opacity" values="0.9;0" dur="2.2s" repeatCount="indefinite" />'
+            f'</circle>'
+            f'<g>'
+            f'<animateTransform attributeName="transform" type="translate" values="0,0;0,-5;0,0" dur="2.2s" repeatCount="indefinite" />'
+            f'<polygon points="{bx:.1f},{by - 22:.1f} {bx + 5:.1f},{by - 16.5:.1f} {bx:.1f},{by - 11:.1f} {bx - 5:.1f},{by - 16.5:.1f}" fill="#38bdf8" stroke="#f8fafc" stroke-width="0.9" />'
+            f'</g>'
+            f'</g>'
+        )
 
     # Front-edge month labels
     labels_svg: list[str] = []
@@ -1017,12 +1070,32 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
       <stop offset="50%" stop-color="#39d353" />
       <stop offset="100%" stop-color="#38bdf8" />
     </linearGradient>
+    <linearGradient id="scanSweep" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#39d353" stop-opacity="0" />
+      <stop offset="50%" stop-color="#39d353" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="1" y="1" width="798" height="388" rx="14" />
+    </clipPath>
   </defs>
 
   <rect x="1" y="1" width="798" height="388" rx="14" fill="url(#skyBg)" stroke="#1e293b" stroke-width="1.5" />
+  <g clip-path="url(#cardClip)">
+    <rect x="-240" y="0" width="240" height="390" fill="url(#scanSweep)">
+      <animate attributeName="x" values="-240;820" dur="7s" repeatCount="indefinite" />
+    </rect>
+  </g>
   <rect x="1" y="1" width="798" height="3" rx="1.5" fill="url(#skyAccent)" />
 
-  <text x="28" y="32" fill="#f8fafc" font-size="15" font-family="Segoe UI, Ubuntu, sans-serif">
+  <!-- Live pulse indicator -->
+  <circle cx="33" cy="27" r="3.5" fill="#39d353" />
+  <circle cx="33" cy="27" r="3.5" stroke="#39d353" stroke-width="1.2" fill="none">
+    <animate attributeName="r" values="3.5;10" dur="2.2s" repeatCount="indefinite" />
+    <animate attributeName="opacity" values="0.85;0" dur="2.2s" repeatCount="indefinite" />
+  </circle>
+
+  <text x="46" y="32" fill="#f8fafc" font-size="15" font-family="Segoe UI, Ubuntu, sans-serif">
     <tspan font-weight="700">{total:,}</tspan><tspan fill="#cbd5e1"> contributions in the last year · 3D Skyline</tspan>
   </text>
 
@@ -1038,6 +1111,7 @@ def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
   <!-- 3D Isometric Skyline -->
   <g>
     {''.join(polys_svg)}
+    {beacon_svg}
     {''.join(labels_svg)}
   </g>
 
