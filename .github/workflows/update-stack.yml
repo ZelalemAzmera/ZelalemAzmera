@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Scan GitHub repositories and update README.md
+      - name: Scan GitHub repositories and update README.md & metrics SVG
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
         run: python scripts/update_readme.py
@@ -40,10 +40,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet README.md; then
-            git add README.md
-            git commit -m "chore: auto-update tech stack from GitHub repositories"
+          if ! git diff --quiet README.md assets/metrics-card.svg; then
+            git add README.md assets/metrics-card.svg
+            git commit -m "chore: auto-update tech stack, projects, and metrics from GitHub"
             git push
           else
-            echo "No tech stack changes detected."
+            echo "No tech stack or project changes detected."
           fi

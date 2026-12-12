@@ -2,6 +2,15 @@
   "username": "ZelalemAzmera",
   "include_forks": false,
   "ignore_repos": ["ZelalemAzmera"],
+  "featured_repos": [
+    "skytrace",
+    "AgentMart",
+    "lumo",
+    "bridge-mate",
+    "chacha",
+    "smuc-monitor"
+  ],
+  "max_featured_repos": 6,
   "pinned": {
     "Programming Languages": [],
     "Frontend": [],

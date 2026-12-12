@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Auto-detect languages, frameworks, databases, DevOps, and tools from GitHub repos
-and update the TECH-STACK section of README.md."""
+"""Auto-detect languages, frameworks, databases, DevOps, tools, featured projects,
+and self-hosted GitHub metrics SVG from ZelalemAzmera's repositories."""
 
 from __future__ import annotations
 
 import base64
+import datetime as dt
+import html
 import json
 import os
 import re
@@ -18,9 +20,12 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 README_PATH = ROOT / "README.md"
 CONFIG_PATH = ROOT / "stack-config.json"
+METRICS_SVG_PATH = ROOT / "assets" / "metrics-card.svg"
 
-START_MARKER = "<!-- TECH-STACK:START -->"
-END_MARKER = "<!-- TECH-STACK:END -->"
+STACK_START = "<!-- TECH-STACK:START -->"
+STACK_END = "<!-- TECH-STACK:END -->"
+PROJECTS_START = "<!-- PROJECTS:START -->"
+PROJECTS_END = "<!-- PROJECTS:END -->"
 
 CATEGORIES = [
     "Programming Languages",
@@ -31,94 +36,93 @@ CATEGORIES = [
     "Tools",
 ]
 
-# Catalog of known technologies: key -> (display_name, category, icon_url)
-CATALOG: dict[str, tuple[str, str, str]] = {
+# Catalog: key -> (display_name, category, light_icon_url, optional_dark_icon_url)
+CATALOG: dict[str, tuple[str, str, str, str | None]] = {
     # ── Programming Languages ────────────────────────────────────────────────
-    "TypeScript": ("TypeScript", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/typescript/typescript-original.svg"),
-    "JavaScript": ("JavaScript", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/javascript/javascript-original.svg"),
-    "Python": ("Python", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/python/python-original.svg"),
-    "Rust": ("Rust", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/rust/rust-original.svg"),
-    "Go": ("Go", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/go/go-original.svg"),
-    "Java": ("Java", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/java/java-original.svg"),
-    "C++": ("C++", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/cplusplus/cplusplus-original.svg"),
-    "C": ("C", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/c/c-original.svg"),
-    "C#": ("C#", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/csharp/csharp-original.svg"),
-    "PHP": ("PHP", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/php/php-original.svg"),
-    "Ruby": ("Ruby", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/ruby/ruby-original.svg"),
-    "Swift": ("Swift", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/swift/swift-original.svg"),
-    "Kotlin": ("Kotlin", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/kotlin/kotlin-original.svg"),
-    "Dart": ("Dart", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/dart/dart-original.svg"),
-    "Shell": ("Bash", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/bash/bash-original.svg"),
-    "Solidity": ("Solidity", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/solidity/solidity-original.svg"),
+    "TypeScript": ("TypeScript", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/typescript/typescript-original.svg", None),
+    "JavaScript": ("JavaScript", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/javascript/javascript-original.svg", None),
+    "Python": ("Python", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/python/python-original.svg", None),
+    "Rust": ("Rust", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/rust/rust-original.svg", "https://cdn.simpleicons.org/rust/ffffff"),
+    "Go": ("Go", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/go/go-original.svg", None),
+    "Java": ("Java", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/java/java-original.svg", None),
+    "C++": ("C++", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/cplusplus/cplusplus-original.svg", None),
+    "C": ("C", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/c/c-original.svg", None),
+    "C#": ("C#", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/csharp/csharp-original.svg", None),
+    "PHP": ("PHP", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/php/php-original.svg", None),
+    "Ruby": ("Ruby", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/ruby/ruby-original.svg", None),
+    "Swift": ("Swift", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/swift/swift-original.svg", None),
+    "Kotlin": ("Kotlin", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/kotlin/kotlin-original.svg", None),
+    "Dart": ("Dart", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/dart/dart-original.svg", None),
+    "Shell": ("Bash", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/bash/bash-original.svg", "https://cdn.simpleicons.org/gnubash/ffffff"),
+    "Solidity": ("Solidity", "Programming Languages", "https://raw.githubusercontent.com/devicons/devicon/master/icons/solidity/solidity-original.svg", None),
 
     # ── Frontend ─────────────────────────────────────────────────────────────
-    "React": ("React", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/react/react-original.svg"),
-    "Next.js": ("Next.js", "Frontend", "https://cdn.worldvectorlogo.com/logos/nextjs-2.svg"),
-    "Vue.js": ("Vue.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vuejs/vuejs-original.svg"),
-    "Svelte": ("Svelte", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/svelte/svelte-original.svg"),
-    "Angular": ("Angular", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/angularjs/angularjs-original.svg"),
-    "Astro": ("Astro", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/astro/astro-original.svg"),
-    "HTML": ("HTML5", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/html5/html5-original.svg"),
-    "CSS": ("CSS3", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/css3/css3-original.svg"),
-    "Tailwind CSS": ("Tailwind CSS", "Frontend", "https://www.vectorlogo.zone/logos/tailwindcss/tailwindcss-icon.svg"),
-    "Bootstrap": ("Bootstrap", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/bootstrap/bootstrap-plain.svg"),
-    "Framer Motion": ("Framer Motion", "Frontend", "https://cdn.worldvectorlogo.com/logos/framer-motion.svg"),
-    "Three.js": ("Three.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/threejs/threejs-original.svg"),
-    "D3.js": ("D3.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/d3js/d3js-original.svg"),
-    "Chart.js": ("Chart.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/chartjs/chartjs-original.svg"),
-    "Flutter": ("Flutter", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/flutter/flutter-original.svg"),
+    "React": ("React", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/react/react-original.svg", None),
+    "Next.js": ("Next.js", "Frontend", "https://cdn.worldvectorlogo.com/logos/nextjs-2.svg", "https://cdn.simpleicons.org/nextdotjs/ffffff"),
+    "Vue.js": ("Vue.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vuejs/vuejs-original.svg", None),
+    "Svelte": ("Svelte", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/svelte/svelte-original.svg", None),
+    "Angular": ("Angular", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/angularjs/angularjs-original.svg", None),
+    "Astro": ("Astro", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/astro/astro-original.svg", None),
+    "HTML": ("HTML5", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/html5/html5-original.svg", None),
+    "CSS": ("CSS3", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/css3/css3-original.svg", None),
+    "Tailwind CSS": ("Tailwind CSS", "Frontend", "https://www.vectorlogo.zone/logos/tailwindcss/tailwindcss-icon.svg", None),
+    "Bootstrap": ("Bootstrap", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/bootstrap/bootstrap-plain.svg", None),
+    "Framer Motion": ("Framer Motion", "Frontend", "https://cdn.worldvectorlogo.com/logos/framer-motion.svg", None),
+    "Three.js": ("Three.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/threejs/threejs-original.svg", "https://cdn.simpleicons.org/threedotjs/ffffff"),
+    "D3.js": ("D3.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/d3js/d3js-original.svg", None),
+    "Chart.js": ("Chart.js", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/chartjs/chartjs-original.svg", None),
+    "Flutter": ("Flutter", "Frontend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/flutter/flutter-original.svg", None),
 
     # ── Backend ──────────────────────────────────────────────────────────────
-    "Node.js": ("Node.js", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nodejs/nodejs-original.svg"),
-    "Express.js": ("Express.js", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/express/express-original.svg"),
-    "FastAPI": ("FastAPI", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/fastapi/fastapi-original.svg"),
-    "Django": ("Django", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/django/django-plain.svg"),
-    "Flask": ("Flask", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/flask/flask-original.svg"),
-    "NestJS": ("NestJS", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nestjs/nestjs-original.svg"),
-    "GraphQL": ("GraphQL", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/graphql/graphql-plain.svg"),
-    "Solana": ("Solana", "Backend", "https://cdn.simpleicons.org/solana/9945FF"),
-    "Spring": ("Spring", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/spring/spring-original.svg"),
-    "Laravel": ("Laravel", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/laravel/laravel-original.svg"),
+    "Node.js": ("Node.js", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nodejs/nodejs-original.svg", None),
+    "Express.js": ("Express.js", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/express/express-original.svg", "https://cdn.simpleicons.org/express/ffffff"),
+    "FastAPI": ("FastAPI", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/fastapi/fastapi-original.svg", None),
+    "Django": ("Django", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/django/django-plain.svg", None),
+    "Flask": ("Flask", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/flask/flask-original.svg", "https://cdn.simpleicons.org/flask/ffffff"),
+    "NestJS": ("NestJS", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nestjs/nestjs-original.svg", None),
+    "GraphQL": ("GraphQL", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/graphql/graphql-plain.svg", None),
+    "Solana": ("Solana", "Backend", "https://cdn.simpleicons.org/solana/9945FF", None),
+    "Spring": ("Spring", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/spring/spring-original.svg", None),
+    "Laravel": ("Laravel", "Backend", "https://raw.githubusercontent.com/devicons/devicon/master/icons/laravel/laravel-original.svg", None),
 
     # ── Database ─────────────────────────────────────────────────────────────
-    "PostgreSQL": ("PostgreSQL", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/postgresql/postgresql-original.svg"),
-    "MySQL": ("MySQL", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/mysql/mysql-original.svg"),
-    "MongoDB": ("MongoDB", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/mongodb/mongodb-original.svg"),
-    "Redis": ("Redis", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/redis/redis-original.svg"),
-    "SQLite": ("SQLite", "Database", "https://www.vectorlogo.zone/logos/sqlite/sqlite-icon.svg"),
-    "Supabase": ("Supabase", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/supabase/supabase-original.svg"),
-    "Firebase": ("Firebase", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/firebase/firebase-original.svg"),
-    "Prisma": ("Prisma", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/prisma/prisma-original.svg"),
+    "PostgreSQL": ("PostgreSQL", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/postgresql/postgresql-original.svg", None),
+    "MySQL": ("MySQL", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/mysql/mysql-original.svg", None),
+    "MongoDB": ("MongoDB", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/mongodb/mongodb-original.svg", None),
+    "Redis": ("Redis", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/redis/redis-original.svg", None),
+    "SQLite": ("SQLite", "Database", "https://www.vectorlogo.zone/logos/sqlite/sqlite-icon.svg", None),
+    "Supabase": ("Supabase", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/supabase/supabase-original.svg", None),
+    "Firebase": ("Firebase", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/firebase/firebase-original.svg", None),
+    "Prisma": ("Prisma", "Database", "https://raw.githubusercontent.com/devicons/devicon/master/icons/prisma/prisma-original.svg", "https://cdn.simpleicons.org/prisma/ffffff"),
 
     # ── DevOps & Cloud ───────────────────────────────────────────────────────
-    "Docker": ("Docker", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/docker/docker-original.svg"),
-    "Nginx": ("Nginx", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nginx/nginx-original.svg"),
-    "Vercel": ("Vercel", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vercel/vercel-original.svg"),
-    "GitHub Actions": ("GitHub Actions", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/githubactions/githubactions-original.svg"),
-    "Kubernetes": ("Kubernetes", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/kubernetes/kubernetes-icon.svg"),
-    "AWS": ("AWS", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/amazon_aws/amazon_aws-icon.svg"),
-    "Google Cloud": ("Google Cloud", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/google_cloud/google_cloud-icon.svg"),
-    "Azure": ("Azure", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/microsoft_azure/microsoft_azure-icon.svg"),
-    "Terraform": ("Terraform", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/terraform/terraform-original.svg"),
-    "Netlify": ("Netlify", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/netlify/netlify-original.svg"),
+    "Docker": ("Docker", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/docker/docker-original.svg", None),
+    "Nginx": ("Nginx", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/nginx/nginx-original.svg", None),
+    "Vercel": ("Vercel", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vercel/vercel-original.svg", "https://cdn.simpleicons.org/vercel/ffffff"),
+    "GitHub Actions": ("GitHub Actions", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/githubactions/githubactions-original.svg", "https://cdn.simpleicons.org/githubactions/2088FF"),
+    "Kubernetes": ("Kubernetes", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/kubernetes/kubernetes-icon.svg", None),
+    "AWS": ("AWS", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/amazon_aws/amazon_aws-icon.svg", None),
+    "Google Cloud": ("Google Cloud", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/google_cloud/google_cloud-icon.svg", None),
+    "Azure": ("Azure", "DevOps & Cloud", "https://www.vectorlogo.zone/logos/microsoft_azure/microsoft_azure-icon.svg", None),
+    "Terraform": ("Terraform", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/terraform/terraform-original.svg", None),
+    "Netlify": ("Netlify", "DevOps & Cloud", "https://raw.githubusercontent.com/devicons/devicon/master/icons/netlify/netlify-original.svg", None),
 
     # ── Tools ────────────────────────────────────────────────────────────────
-    "Git": ("Git", "Tools", "https://www.vectorlogo.zone/logos/git-scm/git-scm-icon.svg"),
-    "Vite": ("Vite", "Tools", "https://www.vectorlogo.zone/logos/vitejsdev/vitejsdev-icon.svg"),
-    "Playwright": ("Playwright", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/playwright/playwright-original.svg"),
-    "Vitest": ("Vitest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vitest/vitest-original.svg"),
-    "Jest": ("Jest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/jest/jest-plain.svg"),
-    "ESLint": ("ESLint", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/eslint/eslint-original.svg"),
-    "pnpm": ("pnpm", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/pnpm/pnpm-original.svg"),
-    "Swagger": ("Swagger", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/swagger/swagger-original.svg"),
-    "Webpack": ("Webpack", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/webpack/webpack-original.svg"),
-    "Pytest": ("Pytest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/pytest/pytest-original.svg"),
-    "Figma": ("Figma", "Tools", "https://www.vectorlogo.zone/logos/figma/figma-icon.svg"),
-    "VS Code": ("VS Code", "Tools", "https://www.vectorlogo.zone/logos/visualstudio_code/visualstudio_code-icon.svg"),
-    "Postman": ("Postman", "Tools", "https://www.vectorlogo.zone/logos/getpostman/getpostman-icon.svg"),
+    "Git": ("Git", "Tools", "https://www.vectorlogo.zone/logos/git-scm/git-scm-icon.svg", None),
+    "Vite": ("Vite", "Tools", "https://www.vectorlogo.zone/logos/vitejsdev/vitejsdev-icon.svg", None),
+    "Playwright": ("Playwright", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/playwright/playwright-original.svg", None),
+    "Vitest": ("Vitest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/vitest/vitest-original.svg", None),
+    "Jest": ("Jest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/jest/jest-plain.svg", None),
+    "ESLint": ("ESLint", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/eslint/eslint-original.svg", None),
+    "pnpm": ("pnpm", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/pnpm/pnpm-original.svg", None),
+    "Swagger": ("Swagger", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/swagger/swagger-original.svg", None),
+    "Webpack": ("Webpack", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/webpack/webpack-original.svg", None),
+    "Pytest": ("Pytest", "Tools", "https://raw.githubusercontent.com/devicons/devicon/master/icons/pytest/pytest-original.svg", None),
+    "Figma": ("Figma", "Tools", "https://www.vectorlogo.zone/logos/figma/figma-icon.svg", None),
+    "VS Code": ("VS Code", "Tools", "https://www.vectorlogo.zone/logos/visualstudio_code/visualstudio_code-icon.svg", None),
+    "Postman": ("Postman", "Tools", "https://www.vectorlogo.zone/logos/getpostman/getpostman-icon.svg", None),
 }
 
-# Language aliases from GitHub /languages API -> catalog key
 LANGUAGE_ALIASES: dict[str, str] = {
     "HTML": "HTML",
     "CSS": "CSS",
@@ -129,12 +133,22 @@ LANGUAGE_ALIASES: dict[str, str] = {
     "Jupyter Notebook": "Python",
 }
 
-# Language classification fallback for brand-new languages not in CATALOG
+LANGUAGE_COLORS: dict[str, str] = {
+    "TypeScript": "#3178c6",
+    "JavaScript": "#f1e05a",
+    "Python": "#3572A5",
+    "CSS": "#563d7c",
+    "HTML": "#e34c26",
+    "Rust": "#dea584",
+    "Shell": "#89e051",
+    "PLpgSQL": "#336791",
+    "Dockerfile": "#384d54",
+}
+
 FRONTEND_LANGUAGES = {"HTML", "CSS", "SCSS", "Sass", "Less", "Vue", "Svelte", "Astro", "QML"}
 DATABASE_LANGUAGES = {"SQL", "PLpgSQL", "TSQL", "PLSQL", "Cypher", "Prisma"}
 DEVOPS_LANGUAGES = {"Dockerfile", "HCL", "Nix", "Bicep", "Makefile"}
 
-# NPM package -> catalog key(s)
 NPM_PACKAGES: dict[str, list[str]] = {
     "react": ["React"],
     "react-dom": ["React"],
@@ -184,7 +198,6 @@ NPM_PACKAGES: dict[str, list[str]] = {
     "swagger-ui-express": ["Swagger"],
 }
 
-# Python package -> catalog key(s)
 PY_PACKAGES: dict[str, list[str]] = {
     "fastapi": ["FastAPI"],
     "django": ["Django"],
@@ -204,7 +217,7 @@ PY_PACKAGES: dict[str, list[str]] = {
 def github_get(url: str, token: str | None) -> Any:
     req = urllib.request.Request(url)
     req.add_header("Accept", "application/vnd.github+json")
-    req.add_header("User-Agent", "ZelalemAzmera-Readme-AutoStack/1.0")
+    req.add_header("User-Agent", "ZelalemAzmera-Readme-AutoStack/2.0")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -213,7 +226,7 @@ def github_get(url: str, token: str | None) -> Any:
 
 def url_ok(url: str) -> bool:
     req = urllib.request.Request(url, method="HEAD")
-    req.add_header("User-Agent", "ZelalemAzmera-Readme-AutoStack/1.0")
+    req.add_header("User-Agent", "ZelalemAzmera-Readme-AutoStack/2.0")
     try:
         with urllib.request.urlopen(req, timeout=6) as resp:
             return 200 <= resp.status < 400
@@ -221,8 +234,7 @@ def url_ok(url: str) -> bool:
         return False
 
 
-def resolve_unknown_language(lang: str) -> tuple[str, str, str]:
-    """Classify and find an icon for any brand-new GitHub language automatically."""
+def resolve_unknown_language(lang: str) -> tuple[str, str, str, str | None]:
     if lang in FRONTEND_LANGUAGES:
         category = "Frontend"
     elif lang in DATABASE_LANGUAGES:
@@ -240,11 +252,11 @@ def resolve_unknown_language(lang: str) -> tuple[str, str, str]:
     ]
     for candidate in candidates:
         if url_ok(candidate):
-            return (lang, category, candidate)
+            return (lang, category, candidate, None)
 
     label = urllib.parse.quote(lang)
     fallback = f"https://img.shields.io/badge/{label}-111827?style=for-the-badge"
-    return (lang, category, fallback)
+    return (lang, category, fallback, None)
 
 
 def fetch_repos(username: str, token: str | None, include_forks: bool, ignore_repos: set[str]) -> list[dict[str, Any]]:
@@ -312,50 +324,98 @@ def parse_requirements_names(text: str) -> set[str]:
     return names
 
 
+def extract_readme_summary(readme_text: str) -> str:
+    """Extract a clean one-line project summary from a repository README.md."""
+    h1_subtitle = ""
+    candidates: list[str] = []
+    for raw in readme_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("# ") and not h1_subtitle:
+            heading = line.lstrip("# ").strip()
+            for sep in (" — ", " - "):
+                if sep in heading:
+                    h1_subtitle = heading.split(sep, 1)[1].strip()
+                    break
+            continue
+        if line.startswith(("#", "[!", "<", "```", "---", "===", "|")):
+            continue
+        cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+        cleaned = re.sub(r"\*(.+?)\*", r"\1", cleaned)
+        cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+        cleaned = cleaned.lstrip("> -•").strip()
+        if len(cleaned) < 20:
+            continue
+        if cleaned.lower().startswith((
+            "this is a [next.js]",
+            "this is a next.js",
+            "this template provides",
+            "first, run",
+            "module:",
+            "team:",
+            "team members:",
+            "co-designer",
+            "co-designers:",
+            "track:",
+            "starter baseline:",
+        )):
+            continue
+        candidates.append(cleaned)
+        if len(candidates) >= 3:
+            break
+    summary = candidates[0] if candidates else h1_subtitle
+    if not summary:
+        return ""
+    if len(summary) > 110:
+        summary = summary[:107].rstrip(" ,.;:") + "..."
+    return summary
+
+
 def scan_repositories(
     username: str,
     token: str | None,
     config: dict[str, Any],
-) -> tuple[dict[str, dict[str, int]], dict[str, tuple[str, str, str]]]:
-    """Returns (category -> {tech_key: weight}, dynamic_catalog_entries)."""
+) -> tuple[dict[str, dict[str, int]], dict[str, tuple[str, str, str, str | None]], list[dict[str, Any]], dict[str, int]]:
     include_forks = bool(config.get("include_forks", False))
     ignore_repos = set(config.get("ignore_repos", []))
     ignore_items = set(config.get("ignore_items", []))
 
     repos = fetch_repos(username, token, include_forks, ignore_repos)
     detected: dict[str, dict[str, int]] = {c: {} for c in CATEGORIES}
-    dynamic_catalog: dict[str, tuple[str, str, str]] = {}
+    dynamic_catalog: dict[str, tuple[str, str, str, str | None]] = {}
+    repo_records: list[dict[str, Any]] = []
+    total_lang_bytes: dict[str, int] = {}
 
-    def add_item(key: str, weight: int = 1) -> None:
+    def record_tech(repo_techs: set[str], key: str, weight: int = 1) -> None:
         if key in ignore_items:
             return
         if key in CATALOG:
-            _, cat, _ = CATALOG[key]
+            _, cat, _, _ = CATALOG[key]
         else:
             if key not in dynamic_catalog:
                 dynamic_catalog[key] = resolve_unknown_language(key)
-            _, cat, _ = dynamic_catalog[key]
+            _, cat, _, _ = dynamic_catalog[key]
         detected[cat][key] = detected[cat].get(key, 0) + weight
+        repo_techs.add(key)
 
-    # Git is always used across GitHub repositories
     if repos:
-        add_item("Git", len(repos))
+        detected["Tools"]["Git"] = len(repos)
 
     for repo in repos:
         name = repo["name"]
         owner = repo["owner"]["login"]
+        repo_techs: set[str] = set()
 
-        # 1. Programming languages from GitHub API
         try:
             langs = github_get(f"https://api.github.com/repos/{owner}/{name}/languages", token)
             for lang_name, byte_count in langs.items():
+                total_lang_bytes[lang_name] = total_lang_bytes.get(lang_name, 0) + int(byte_count)
                 mapped = LANGUAGE_ALIASES.get(lang_name, lang_name)
-                # Give language a clear rank based on repo usage + byte presence
-                add_item(mapped, max(1, int(byte_count // 1000) + 10))
+                record_tech(repo_techs, mapped, max(1, int(byte_count // 1000) + 10))
         except Exception:
             pass
 
-        # 2. Full file tree scan (single API call per repo)
         try:
             tree_resp = github_get(
                 f"https://api.github.com/repos/{owner}/{name}/git/trees/HEAD?recursive=1",
@@ -369,129 +429,126 @@ def scan_repositories(
         except Exception:
             paths = []
 
-        if not paths:
-            continue
+        if paths:
+            if any(re.search(r"(^|/)(Dockerfile.*|docker-compose.*\.ya?ml)$", p) for p in paths):
+                record_tech(repo_techs, "Docker", 20)
+            if any(p.endswith("nginx.conf") for p in paths):
+                record_tech(repo_techs, "Nginx", 15)
+            if any(p.endswith("vercel.json") for p in paths):
+                record_tech(repo_techs, "Vercel", 15)
+            if any(p.startswith(".github/workflows/") for p in paths):
+                record_tech(repo_techs, "GitHub Actions", 15)
+            if any(p.endswith("pnpm-lock.yaml") or p.endswith("pnpm-workspace.yaml") for p in paths):
+                record_tech(repo_techs, "pnpm", 15)
+            if any(p.endswith("schema.prisma") for p in paths):
+                record_tech(repo_techs, "Prisma", 15)
+            if any(re.search(r"playwright\.config\.", p) for p in paths):
+                record_tech(repo_techs, "Playwright", 15)
+            if any(re.search(r"vitest\.config\.", p) for p in paths):
+                record_tech(repo_techs, "Vitest", 15)
+            if any(re.search(r"vite\.config\.", p) for p in paths):
+                record_tech(repo_techs, "Vite", 15)
+            if any(re.search(r"tailwind\.config\.", p) for p in paths):
+                record_tech(repo_techs, "Tailwind CSS", 15)
+            if any(re.search(r"next\.config\.", p) for p in paths):
+                record_tech(repo_techs, "Next.js", 15)
+            if any(re.search(r"(^|/)openapi\.ya?ml$", p) for p in paths):
+                record_tech(repo_techs, "Swagger", 12)
 
-        # Path-level detections
-        has_docker = any(re.search(r"(^|/)(Dockerfile.*|docker-compose.*\.ya?ml)$", p) for p in paths)
-        has_nginx = any(p.endswith("nginx.conf") for p in paths)
-        has_vercel = any(p.endswith("vercel.json") for p in paths)
-        has_gh_actions = any(p.startswith(".github/workflows/") for p in paths)
-        has_pnpm = any(p.endswith("pnpm-lock.yaml") or p.endswith("pnpm-workspace.yaml") for p in paths)
-        has_prisma = any(p.endswith("schema.prisma") for p in paths)
-        has_playwright = any(re.search(r"playwright\.config\.", p) for p in paths)
-        has_vitest = any(re.search(r"vitest\.config\.", p) for p in paths)
-        has_vite = any(re.search(r"vite\.config\.", p) for p in paths)
-        has_tailwind = any(re.search(r"tailwind\.config\.", p) for p in paths)
-        has_next = any(re.search(r"next\.config\.", p) for p in paths)
-        has_openapi = any(re.search(r"(^|/)openapi\.ya?ml$", p) for p in paths)
+            for pkg_path in [p for p in paths if p == "package.json" or p.endswith("/package.json")][:8]:
+                if "/.agents/" in pkg_path:
+                    continue
+                try:
+                    raw = fetch_file_text(owner, name, pkg_path, token)
+                    pkg_json = json.loads(raw)
+                    record_tech(repo_techs, "Node.js", 10)
+                    all_deps = {}
+                    all_deps.update(pkg_json.get("dependencies", {}) or {})
+                    all_deps.update(pkg_json.get("devDependencies", {}) or {})
+                    for dep in all_deps:
+                        for key in NPM_PACKAGES.get(dep, []):
+                            record_tech(repo_techs, key, 15)
+                except Exception:
+                    pass
 
-        if has_docker:
-            add_item("Docker", 20)
-        if has_nginx:
-            add_item("Nginx", 15)
-        if has_vercel:
-            add_item("Vercel", 15)
-        if has_gh_actions:
-            add_item("GitHub Actions", 15)
-        if has_pnpm:
-            add_item("pnpm", 15)
-        if has_prisma:
-            add_item("Prisma", 15)
-        if has_playwright:
-            add_item("Playwright", 15)
-        if has_vitest:
-            add_item("Vitest", 15)
-        if has_vite:
-            add_item("Vite", 15)
-        if has_tailwind:
-            add_item("Tailwind CSS", 15)
-        if has_next:
-            add_item("Next.js", 15)
-        if has_openapi:
-            add_item("Swagger", 12)
+            for req_path in [p for p in paths if p == "requirements.txt" or p.endswith("/requirements.txt")][:5]:
+                try:
+                    raw = fetch_file_text(owner, name, req_path, token)
+                    for pkg in parse_requirements_names(raw):
+                        for key in PY_PACKAGES.get(pkg, []):
+                            record_tech(repo_techs, key, 15)
+                except Exception:
+                    pass
 
-        # Manifest file inspection
-        pkg_files = [p for p in paths if p == "package.json" or p.endswith("/package.json")]
-        for pkg_path in pkg_files[:8]:
-            if "/.agents/" in pkg_path:
-                continue
+            for pp_path in [p for p in paths if p == "pyproject.toml" or p.endswith("/pyproject.toml")][:3]:
+                try:
+                    raw = fetch_file_text(owner, name, pp_path, token).lower()
+                    for pkg, keys in PY_PACKAGES.items():
+                        if re.search(rf'["\']{re.escape(pkg)}(?:\[|[<>=!~"\'])', raw):
+                            for key in keys:
+                                record_tech(repo_techs, key, 15)
+                except Exception:
+                    pass
+
+            for dc_path in [p for p in paths if re.search(r"(^|/)docker-compose.*\.ya?ml$", p)][:3]:
+                try:
+                    raw = fetch_file_text(owner, name, dc_path, token).lower()
+                    if "postgres" in raw:
+                        record_tech(repo_techs, "PostgreSQL", 15)
+                    if "redis" in raw:
+                        record_tech(repo_techs, "Redis", 15)
+                    if "mongo" in raw:
+                        record_tech(repo_techs, "MongoDB", 15)
+                    if "mysql" in raw:
+                        record_tech(repo_techs, "MySQL", 15)
+                    if "nginx" in raw:
+                        record_tech(repo_techs, "Nginx", 15)
+                except Exception:
+                    pass
+
+            for pr_path in [p for p in paths if p.endswith("schema.prisma")][:2]:
+                try:
+                    raw = fetch_file_text(owner, name, pr_path, token).lower()
+                    if 'provider = "postgresql"' in raw:
+                        record_tech(repo_techs, "PostgreSQL", 15)
+                    elif 'provider = "mysql"' in raw:
+                        record_tech(repo_techs, "MySQL", 15)
+                    elif 'provider = "sqlite"' in raw:
+                        record_tech(repo_techs, "SQLite", 15)
+                    elif 'provider = "mongodb"' in raw:
+                        record_tech(repo_techs, "MongoDB", 15)
+                except Exception:
+                    pass
+
+            for cg_path in [p for p in paths if p == "Cargo.toml" or p.endswith("/Cargo.toml")][:3]:
+                try:
+                    raw = fetch_file_text(owner, name, cg_path, token).lower()
+                    if "anchor-lang" in raw or "solana" in raw:
+                        record_tech(repo_techs, "Solana", 15)
+                except Exception:
+                    pass
+
+        summary = (repo.get("description") or "").strip()
+        if not summary and not repo.get("private") and "README.md" in paths:
             try:
-                raw = fetch_file_text(owner, name, pkg_path, token)
-                pkg_json = json.loads(raw)
-                add_item("Node.js", 10)
-                all_deps = {}
-                all_deps.update(pkg_json.get("dependencies", {}) or {})
-                all_deps.update(pkg_json.get("devDependencies", {}) or {})
-                for dep in all_deps:
-                    for key in NPM_PACKAGES.get(dep, []):
-                        add_item(key, 15)
+                summary = extract_readme_summary(fetch_file_text(owner, name, "README.md", token))
             except Exception:
-                pass
+                summary = ""
 
-        req_files = [p for p in paths if p == "requirements.txt" or p.endswith("/requirements.txt")]
-        for req_path in req_files[:5]:
-            try:
-                raw = fetch_file_text(owner, name, req_path, token)
-                for pkg in parse_requirements_names(raw):
-                    for key in PY_PACKAGES.get(pkg, []):
-                        add_item(key, 15)
-            except Exception:
-                pass
+        repo_records.append(
+            {
+                "name": name,
+                "url": repo.get("html_url", f"https://github.com/{owner}/{name}"),
+                "homepage": (repo.get("homepage") or "").strip(),
+                "private": bool(repo.get("private")),
+                "stars": int(repo.get("stargazers_count", 0)),
+                "pushed_at": repo.get("pushed_at", ""),
+                "language": repo.get("language") or "",
+                "summary": summary,
+                "techs": sorted(repo_techs),
+            }
+        )
 
-        pyproject_files = [p for p in paths if p == "pyproject.toml" or p.endswith("/pyproject.toml")]
-        for pp_path in pyproject_files[:3]:
-            try:
-                raw = fetch_file_text(owner, name, pp_path, token).lower()
-                for pkg, keys in PY_PACKAGES.items():
-                    if re.search(rf'["\']{re.escape(pkg)}(?:\[|[<>=!~"\'])', raw):
-                        for key in keys:
-                            add_item(key, 15)
-            except Exception:
-                pass
-
-        compose_files = [p for p in paths if re.search(r"(^|/)docker-compose.*\.ya?ml$", p)]
-        for dc_path in compose_files[:3]:
-            try:
-                raw = fetch_file_text(owner, name, dc_path, token).lower()
-                if "postgres" in raw:
-                    add_item("PostgreSQL", 15)
-                if "redis" in raw:
-                    add_item("Redis", 15)
-                if "mongo" in raw:
-                    add_item("MongoDB", 15)
-                if "mysql" in raw:
-                    add_item("MySQL", 15)
-                if "nginx" in raw:
-                    add_item("Nginx", 15)
-            except Exception:
-                pass
-
-        prisma_files = [p for p in paths if p.endswith("schema.prisma")]
-        for pr_path in prisma_files[:2]:
-            try:
-                raw = fetch_file_text(owner, name, pr_path, token).lower()
-                if 'provider = "postgresql"' in raw:
-                    add_item("PostgreSQL", 15)
-                elif 'provider = "mysql"' in raw:
-                    add_item("MySQL", 15)
-                elif 'provider = "sqlite"' in raw:
-                    add_item("SQLite", 15)
-                elif 'provider = "mongodb"' in raw:
-                    add_item("MongoDB", 15)
-            except Exception:
-                pass
-
-        cargo_files = [p for p in paths if p == "Cargo.toml" or p.endswith("/Cargo.toml")]
-        for cg_path in cargo_files[:3]:
-            try:
-                raw = fetch_file_text(owner, name, cg_path, token).lower()
-                if "anchor-lang" in raw or "solana" in raw:
-                    add_item("Solana", 15)
-            except Exception:
-                pass
-
-    # Merge any user-pinned items from stack-config.json
     pinned = config.get("pinned", {})
     for cat, items in pinned.items():
         if cat in detected and isinstance(items, list):
@@ -499,47 +556,196 @@ def scan_repositories(
                 if key in CATALOG and key not in ignore_items:
                     detected[cat][key] = detected[cat].get(key, 0) + 1
 
-    return detected, dynamic_catalog
+    return detected, dynamic_catalog, repo_records, total_lang_bytes
 
 
-def render_section(
+def render_icon_html(display: str, light_url: str, dark_url: str | None) -> str:
+    if "img.shields.io" in light_url:
+        return f'<img src="{light_url}" alt="{display}" height="32" style="margin: 4px;" />'
+    if dark_url:
+        return (
+            f'<picture>'
+            f'<source media="(prefers-color-scheme: dark)" srcset="{dark_url}" />'
+            f'<img src="{light_url}" alt="{display}" width="48" height="48" style="margin: 4px;" />'
+            f'</picture>'
+        )
+    return f'<img src="{light_url}" alt="{display}" width="48" height="48" style="margin: 4px;" />'
+
+
+def render_stack_section(
     detected: dict[str, dict[str, int]],
-    dynamic_catalog: dict[str, tuple[str, str, str]],
+    dynamic_catalog: dict[str, tuple[str, str, str, str | None]],
 ) -> str:
-    lines: list[str] = [START_MARKER, "## 🛠️ Languages & Tools", ""]
+    lines: list[str] = [STACK_START, "## 🛠️ Languages & Tools", ""]
     for cat in CATEGORIES:
         items = detected.get(cat, {})
         if not items:
             continue
         ordered = sorted(items.items(), key=lambda kv: (-kv[1], kv[0].lower()))
-        imgs: list[str] = []
+        imgs = []
         for key, _ in ordered:
-            display, _, icon_url = CATALOG.get(key) or dynamic_catalog[key]
-            if "img.shields.io" in icon_url:
-                imgs.append(f'<img src="{icon_url}" alt="{display}" height="32" style="margin: 4px;" />')
-            else:
-                imgs.append(f'<img src="{icon_url}" alt="{display}" width="48" height="48" style="margin: 4px;" />')
+            display, _, light_url, dark_url = CATALOG.get(key) or dynamic_catalog[key]
+            imgs.append(render_icon_html(display, light_url, dark_url))
         lines.append(f"> ## {cat}")
         lines.append(f'<p align="center">{" ".join(imgs)}</p>')
         lines.append("")
 
-    lines.append(END_MARKER)
+    lines.append(STACK_END)
     return "\n".join(lines)
 
 
-def update_readme_file(section_md: str) -> bool:
-    original = README_PATH.read_text(encoding="utf-8")
-    pattern = re.compile(
-        re.escape(START_MARKER) + r".*?" + re.escape(END_MARKER),
-        flags=re.DOTALL,
+def render_projects_section(repo_records: list[dict[str, Any]], config: dict[str, Any]) -> str:
+    public_repos = [r for r in repo_records if not r["private"]]
+    by_name = {r["name"]: r for r in public_repos}
+    featured_order: list[str] = config.get("featured_repos", [])
+    max_items = int(config.get("max_featured_repos", 6))
+
+    chosen: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for name in featured_order:
+        if name in by_name and name not in seen:
+            chosen.append(by_name[name])
+            seen.add(name)
+
+    remaining = sorted(
+        [r for r in public_repos if r["name"] not in seen],
+        key=lambda r: (r["stars"], len(r["techs"]), r["pushed_at"]),
+        reverse=True,
     )
-    if not pattern.search(original):
-        raise RuntimeError(f"Could not find {START_MARKER} ... {END_MARKER} in README.md")
-    updated = pattern.sub(section_md, original, count=1)
-    if updated == original:
-        return False
-    README_PATH.write_text(updated, encoding="utf-8")
-    return True
+    for r in remaining:
+        if len(chosen) >= max_items:
+            break
+        chosen.append(r)
+
+    priority_tags = [
+        "Next.js", "React", "FastAPI", "Solana", "Three.js", "Express.js",
+        "TypeScript", "Python", "Rust", "Docker", "PostgreSQL", "Supabase", "Prisma", "Redis",
+    ]
+
+    lines = [
+        PROJECTS_START,
+        "## 🚀 Featured Projects",
+        "",
+        "| Project | Description | Detected Stack | Links |",
+        "| :--- | :--- | :--- | :---: |",
+    ]
+    for r in chosen[:max_items]:
+        title = f"[**{r['name']}**]({r['url']})"
+        if r["stars"] > 0:
+            title += f" `★ {r['stars']}`"
+        desc = r["summary"] or f"{r['language'] or 'Software'} project on GitHub."
+        desc = desc.replace("|", "\\|")
+        tags = [t for t in priority_tags if t in r["techs"]][:4]
+        if not tags and r["techs"]:
+            tags = r["techs"][:4]
+        tag_str = " · ".join(f"`{t}`" for t in tags) if tags else "—"
+        links = [f"[Repo]({r['url']})"]
+        if r["homepage"]:
+            links.append(f"[Live]({r['homepage']})")
+        lines.append(f"| {title} | {desc} | {tag_str} | {' · '.join(links)} |")
+
+    lines.append("")
+    lines.append(PROJECTS_END)
+    return "\n".join(lines)
+
+
+def render_metrics_svg(
+    detected: dict[str, dict[str, int]],
+    repo_records: list[dict[str, Any]],
+    total_lang_bytes: dict[str, int],
+) -> str:
+    """Generate a self-hosted dark-theme metrics SVG card from real GitHub data."""
+    total_repos = len(repo_records)
+    total_stars = sum(r["stars"] for r in repo_records)
+    total_tech = sum(len(v) for v in detected.values())
+    total_bytes = sum(total_lang_bytes.values()) or 1
+
+    sorted_langs = sorted(total_lang_bytes.items(), key=lambda kv: -kv[1])[:6]
+    bar_width = 736
+    bar_x = 32
+    bar_y = 114
+
+    bar_segments: list[str] = []
+    legend_items: list[str] = []
+    cur_x = float(bar_x)
+
+    for idx, (lang, bcount) in enumerate(sorted_langs):
+        pct = (bcount / total_bytes) * 100.0
+        seg_w = max(4.0, (bcount / total_bytes) * bar_width)
+        color = LANGUAGE_COLORS.get(lang, "#8b949e")
+        bar_segments.append(
+            f'<rect x="{cur_x:.1f}" y="{bar_y}" width="{seg_w:.1f}" height="10" fill="{color}" />'
+        )
+        cur_x += seg_w
+
+        col = idx % 3
+        row = idx // 3
+        lx = 32 + col * 250
+        ly = 152 + row * 24
+        safe_lang = html.escape(lang)
+        legend_items.append(
+            f'<circle cx="{lx + 5}" cy="{ly - 4}" r="4.5" fill="{color}" />'
+            f'<text x="{lx + 16}" y="{ly}" fill="#e6edf3" font-size="12" font-family="Segoe UI, Ubuntu, sans-serif">'
+            f'{safe_lang} <tspan fill="#8b949e">{pct:.1f}%</tspan></text>'
+        )
+
+    updated_date = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d UTC")
+
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="800" height="205" viewBox="0 0 800 205" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="800" y2="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1120" />
+      <stop offset="50%" stop-color="#0d1526" />
+      <stop offset="100%" stop-color="#0b192c" />
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0" y1="0" x2="800" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="50%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+    <clipPath id="barClip">
+      <rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="10" rx="5" />
+    </clipPath>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="203" rx="14" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5" />
+  <rect x="1" y="1" width="798" height="3" rx="1.5" fill="url(#accentGrad)" />
+
+  <text x="32" y="34" fill="#f8fafc" font-size="16" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">
+    Auto-Detected Repository &amp; Stack Pulse
+  </text>
+  <text x="768" y="34" text-anchor="end" fill="#64748b" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">
+    Synced {updated_date}
+  </text>
+
+  <rect x="32" y="48" width="232" height="50" rx="10" fill="#0f172a" stroke="#1e293b" />
+  <text x="48" y="68" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">REPOSITORIES SCANNED</text>
+  <text x="48" y="89" fill="#38bdf8" font-size="18" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{total_repos}</text>
+
+  <rect x="284" y="48" width="232" height="50" rx="10" fill="#0f172a" stroke="#1e293b" />
+  <text x="300" y="68" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">TECHNOLOGIES DETECTED</text>
+  <text x="300" y="89" fill="#34d399" font-size="18" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{total_tech}</text>
+
+  <rect x="536" y="48" width="232" height="50" rx="10" fill="#0f172a" stroke="#1e293b" />
+  <text x="552" y="68" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">REPOSITORY STARS</text>
+  <text x="552" y="89" fill="#a78bfa" font-size="18" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{total_stars}</text>
+
+  <rect x="{bar_x}" y="{bar_y}" width="{bar_width}" height="10" rx="5" fill="#1e293b" />
+  <g clip-path="url(#barClip)">
+    {''.join(bar_segments)}
+  </g>
+
+  {''.join(legend_items)}
+</svg>
+"""
+    return svg
+
+
+def replace_block(text: str, start_marker: str, end_marker: str, replacement: str) -> str:
+    pattern = re.compile(re.escape(start_marker) + r".*?" + re.escape(end_marker), flags=re.DOTALL)
+    if not pattern.search(text):
+        raise RuntimeError(f"Could not find {start_marker} ... {end_marker} in README.md")
+    return pattern.sub(replacement, text, count=1)
 
 
 def main() -> int:
@@ -547,14 +753,27 @@ def main() -> int:
     username = config.get("username", "ZelalemAzmera")
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
 
-    detected, dynamic_catalog = scan_repositories(username, token, config)
-    section_md = render_section(detected, dynamic_catalog)
-    changed = update_readme_file(section_md)
+    detected, dynamic_catalog, repo_records, total_lang_bytes = scan_repositories(username, token, config)
+    stack_md = render_stack_section(detected, dynamic_catalog)
+    projects_md = render_projects_section(repo_records, config)
+    metrics_svg = render_metrics_svg(detected, repo_records, total_lang_bytes)
+
+    METRICS_SVG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    METRICS_SVG_PATH.write_text(metrics_svg, encoding="utf-8")
+
+    original = README_PATH.read_text(encoding="utf-8")
+    updated = replace_block(original, STACK_START, STACK_END, stack_md)
+    updated = replace_block(updated, PROJECTS_START, PROJECTS_END, projects_md)
+
+    changed = updated != original
+    if changed:
+        README_PATH.write_text(updated, encoding="utf-8")
 
     print("Detected stack summary:")
     for cat in CATEGORIES:
         keys = [k for k, _ in sorted(detected[cat].items(), key=lambda kv: (-kv[1], kv[0].lower()))]
         print(f"  {cat}: {', '.join(keys) if keys else '(none)'}")
+    print(f"Projects rendered: {min(len([r for r in repo_records if not r['private']]), int(config.get('max_featured_repos', 6)))}")
     print(f"README updated: {changed}")
     return 0
 
