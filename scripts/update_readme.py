@@ -8,6 +8,7 @@ import base64
 import datetime as dt
 import html
 import json
+import math
 import os
 import re
 import sys
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 README_PATH = ROOT / "README.md"
 CONFIG_PATH = ROOT / "stack-config.json"
 METRICS_SVG_PATH = ROOT / "assets" / "metrics-card.svg"
+SKYLINE_SVG_PATH = ROOT / "assets" / "contribution-skyline.svg"
 
 STACK_START = "<!-- TECH-STACK:START -->"
 STACK_END = "<!-- TECH-STACK:END -->"
@@ -741,6 +743,320 @@ def render_metrics_svg(
     return svg
 
 
+def fetch_contribution_calendar(username: str, token: str | None) -> list[dict[str, Any]]:
+    """Fetch 1-year daily contribution counts from GitHub GraphQL API."""
+    if not token:
+        return []
+    query = (
+        "query($login: String!) { "
+        "user(login: $login) { "
+        "contributionsCollection { "
+        "contributionCalendar { "
+        "weeks { contributionDays { date contributionCount } } "
+        "} } } }"
+    )
+    payload = json.dumps({"query": query, "variables": {"login": username}}).encode("utf-8")
+    req = urllib.request.Request("https://api.github.com/graphql", data=payload, method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", "ZelalemAzmera-Readme-AutoStack/2.0")
+    req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        weeks = (
+            data.get("data", {})
+            .get("user", {})
+            .get("contributionsCollection", {})
+            .get("contributionCalendar", {})
+            .get("weeks", [])
+        )
+        days: list[dict[str, Any]] = []
+        for w in weeks:
+            for d in w.get("contributionDays", []):
+                days.append({"date": d["date"], "count": int(d["contributionCount"])})
+        return days
+    except Exception:
+        return []
+
+
+def render_skyline_svg(days_input: list[dict[str, Any]]) -> str:
+    """Port of contribution-skyline.tsx 3D isometric renderer as a self-hosted SVG."""
+    if not days_input:
+        return ""
+
+    # Build week x day grid matching contribution-skyline.tsx
+    cells: list[dict[str, Any]] = []
+    for i, d in enumerate(days_input):
+        cells.append({
+            "date": d["date"],
+            "count": int(d["count"]),
+            "level": 0,
+            "week": i // 7,
+            "day": i % 7,
+        })
+    weeks = (cells[-1]["week"] + 1) if cells else 0
+    nz = sorted(c["count"] for c in cells if c["count"] > 0)
+    max_count = nz[-1] if nz else 0
+    busy = nz[int(0.95 * (len(nz) - 1))] if nz else 0
+    for c in cells:
+        cnt = c["count"]
+        if cnt <= 0:
+            c["level"] = 0
+        elif busy <= 0:
+            c["level"] = 4
+        else:
+            c["level"] = 1 + min(3, int((cnt / busy) * 4))
+
+    # Stats matching computeStats()
+    total = sum(c["count"] for c in cells)
+    best_count = 0
+    best_date: str | None = None
+    run = 0
+    run_start: str | None = None
+    longest_days = 0
+    longest_start: str | None = None
+    longest_end: str | None = None
+    for c in cells:
+        if c["count"] > best_count:
+            best_count = c["count"]
+            best_date = c["date"]
+        if c["count"] > 0:
+            if run == 0:
+                run_start = c["date"]
+            run += 1
+            if run > longest_days:
+                longest_days = run
+                longest_start = run_start
+                longest_end = c["date"]
+        else:
+            run = 0
+
+    j = len(cells) - 1
+    if j >= 0 and cells[j]["count"] == 0:
+        j -= 1
+    end_at = j
+    while j >= 0 and cells[j]["count"] > 0:
+        j -= 1
+    curr_days = end_at - j
+    curr_start = cells[j + 1]["date"] if curr_days > 0 else None
+    curr_end = cells[end_at]["date"] if curr_days > 0 else None
+
+    def fmt_short(dstr: str | None) -> str:
+        if not dstr:
+            return "—"
+        return dt.date.fromisoformat(dstr).strftime("%b %d").replace(" 0", " ")
+
+    def fmt_year(dstr: str | None) -> str:
+        if not dstr:
+            return "—"
+        return dt.date.fromisoformat(dstr).strftime("%b %d, %Y").replace(" 0", " ")
+
+    def fmt_range(a: str | None, b: str | None, with_year: bool = False) -> str:
+        if not a or not b:
+            return "—"
+        fn = fmt_year if with_year else fmt_short
+        return f"{fn(a)} — {fn(b)}"
+
+    # Month labels matching monthLabels()
+    months: list[tuple[int, str]] = []
+    prev_m = -1
+    for w in range(weeks):
+        idx = w * 7
+        if idx >= len(cells):
+            break
+        d_obj = dt.date.fromisoformat(cells[idx]["date"])
+        if d_obj.month != prev_m:
+            months.append((w, d_obj.strftime("%b")))
+        prev_m = d_obj.month
+    if len(months) > 1 and months[1][0] - months[0][0] < 3:
+        months.pop(0)
+
+    # 3D Isometric projection matching camera(1) from contribution-skyline.tsx
+    yaw = math.pi / 4.0
+    elev = (34.0 * math.pi) / 180.0
+    cs, sn = math.cos(yaw), math.sin(yaw)
+    se, ce = math.sin(elev), math.cos(elev)
+
+    def project(x: float, y: float, z: float) -> tuple[float, float]:
+        return (x * cs - y * sn, (x * sn + y * cs) * se - z * ce)
+
+    def bar_height(count: int) -> float:
+        if count > 0 and max_count > 0:
+            return 0.4 + ((count / max_count) ** 0.85) * 7.2
+        return 0.2
+
+    w_box = 0.9
+    off = (1.0 - w_box) / 2.0
+
+    minx, maxx = float("inf"), float("-inf")
+    miny, maxy = float("inf"), float("-inf")
+
+    def add_pt(x: float, y: float, z: float) -> None:
+        nonlocal minx, maxx, miny, maxy
+        px_v, py_v = project(x, y, z)
+        minx = min(minx, px_v)
+        maxx = max(maxx, px_v)
+        miny = min(miny, py_v)
+        maxy = max(maxy, py_v)
+
+    for c in cells:
+        x0 = c["week"] + off
+        y0 = c["day"] + off
+        z = bar_height(c["count"])
+        c["h"] = z
+        add_pt(x0, y0, z)
+        add_pt(x0 + w_box, y0, z)
+        add_pt(x0, y0 + w_box, z)
+        add_pt(x0 + w_box, y0 + w_box, 0.0)
+        add_pt(x0, y0 + w_box, 0.0)
+        add_pt(x0 + w_box, y0, 0.0)
+    add_pt(0.0, 8.5, 0.0)
+    add_pt(float(weeks), 8.5, 0.0)
+
+    W, H = 800.0, 390.0
+    left, top, right, bottom = 28.0, 56.0, 28.0, 42.0
+    aw = W - left - right
+    ah = H - top - bottom
+    bw = max(1e-6, maxx - minx)
+    bh = max(1e-6, maxy - miny)
+    s = min(aw / bw, ah / bh)
+    ox = left + (aw - bw * s) / 2.0 - minx * s
+    oy = top + (ah - bh * s) / 2.0 - miny * s
+
+    def sx(x: float, y: float) -> float:
+        return ox + (x * cs - y * sn) * s
+
+    def sy(x: float, y: float, z: float) -> float:
+        return oy + ((x * sn + y * cs) * se - z * ce) * s
+
+    # GitHub Dark palette from PALETTES.github.dark
+    palette_rgb = [
+        (25, 36, 56),     # empty cell
+        (14, 68, 41),     # level 1
+        (0, 109, 50),     # level 2
+        (38, 166, 65),    # level 3
+        (57, 211, 83),    # level 4
+    ]
+
+    def rgb_hex(r: float, g: float, b: float) -> str:
+        return f"#{int(round(r)):02x}{int(round(g)):02x}{int(round(b)):02x}"
+
+    # Painter's sort back -> front
+    ordered = sorted(cells, key=lambda c: (c["week"] + 0.5) * sn + (c["day"] + 0.5) * cs)
+
+    polys_svg: list[str] = []
+    for c in ordered:
+        x0 = c["week"] + off
+        y0 = c["day"] + off
+        x1 = x0 + w_box
+        y1 = y0 + w_box
+        z = c["h"]
+
+        p00z = (sx(x0, y0), sy(x0, y0, z))
+        p10z = (sx(x1, y0), sy(x1, y0, z))
+        p11z = (sx(x1, y1), sy(x1, y1, z))
+        p01z = (sx(x0, y1), sy(x0, y1, z))
+
+        p010 = (sx(x0, y1), sy(x0, y1, 0.0))
+        p110 = (sx(x1, y1), sy(x1, y1, 0.0))
+        p100 = (sx(x1, y0), sy(x1, y0, 0.0))
+
+        r, g, b = palette_rgb[c["level"]]
+        tall = z * ce * s
+        if tall > 0.35 and w_box * cs * s > 0.35:
+            pts_y = f"{p010[0]:.1f},{p010[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
+            polys_svg.append(f'<polygon points="{pts_y}" fill="{rgb_hex(r * 0.84, g * 0.84, b * 0.84)}" />')
+        if tall > 0.35 and w_box * sn * s > 0.35:
+            pts_x = f"{p100[0]:.1f},{p100[1]:.1f} {p110[0]:.1f},{p110[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f}"
+            polys_svg.append(f'<polygon points="{pts_x}" fill="{rgb_hex(r * 0.68, g * 0.68, b * 0.68)}" />')
+        pts_top = f"{p00z[0]:.1f},{p00z[1]:.1f} {p10z[0]:.1f},{p10z[1]:.1f} {p11z[0]:.1f},{p11z[1]:.1f} {p01z[0]:.1f},{p01z[1]:.1f}"
+        polys_svg.append(f'<polygon points="{pts_top}" fill="{rgb_hex(r, g, b)}" />')
+
+    # Front-edge month labels
+    labels_svg: list[str] = []
+    edge = float("-inf")
+    for w, label in months:
+        lx = sx(w + 0.5, 7.3)
+        est_w = len(label) * 6.0
+        if lx < edge or lx + est_w > W - 16:
+            continue
+        ly = sy(w + 0.5, 7.3, 0.0) + 12.0
+        labels_svg.append(
+            f'<text x="{lx:.1f}" y="{ly:.1f}" fill="#8b949e" font-size="10" font-family="Segoe UI, Ubuntu, sans-serif">{html.escape(label)}</text>'
+        )
+        edge = lx + est_w + 10.0
+
+    # Legend swatches bottom-right
+    legend_svg: list[str] = ['<text x="646" y="368" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">Less</text>']
+    for idx, (r, g, b) in enumerate(palette_rgb):
+        legend_svg.append(
+            f'<rect x="{674 + idx * 14}" y="359" width="10" height="10" rx="2" fill="{rgb_hex(r, g, b)}" stroke="#334155" stroke-width="0.6" />'
+        )
+    legend_svg.append('<text x="748" y="368" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">More</text>')
+
+    first_date = cells[0]["date"] if cells else None
+    last_date = cells[-1]["date"] if cells else None
+    total_range = html.escape(fmt_range(first_date, last_date, True))
+    best_sub = html.escape(fmt_short(best_date))
+    longest_sub = html.escape(fmt_range(longest_start, longest_end))
+    curr_sub = html.escape(fmt_range(curr_start, curr_end))
+    longest_unit = "day" if longest_days == 1 else "days"
+    curr_unit = "day" if curr_days == 1 else "days"
+    best_unit = "contribution" if best_count == 1 else "contributions"
+
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="800" height="390" viewBox="0 0 800 390" fill="none">
+  <defs>
+    <linearGradient id="skyBg" x1="0" y1="0" x2="800" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1120" />
+      <stop offset="55%" stop-color="#0d1526" />
+      <stop offset="100%" stop-color="#0a1628" />
+    </linearGradient>
+    <linearGradient id="skyAccent" x1="0" y1="0" x2="800" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26a641" />
+      <stop offset="50%" stop-color="#39d353" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="388" rx="14" fill="url(#skyBg)" stroke="#1e293b" stroke-width="1.5" />
+  <rect x="1" y="1" width="798" height="3" rx="1.5" fill="url(#skyAccent)" />
+
+  <text x="28" y="32" fill="#f8fafc" font-size="15" font-family="Segoe UI, Ubuntu, sans-serif">
+    <tspan font-weight="700">{total:,}</tspan><tspan fill="#cbd5e1"> contributions in the last year · 3D Skyline</tspan>
+  </text>
+
+  <!-- Corner Stats: Top-Right (1 year total + Busiest day) -->
+  <text x="772" y="54" text-anchor="end" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">1 year total</text>
+  <text x="772" y="84" text-anchor="end" fill="#39d353" font-size="28" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{total:,}</text>
+  <text x="772" y="100" text-anchor="end" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">{total_range}</text>
+
+  <text x="772" y="128" text-anchor="end" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">Busiest day</text>
+  <text x="772" y="158" text-anchor="end" fill="#39d353" font-size="28" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{best_count}</text>
+  <text x="772" y="174" text-anchor="end" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">{best_unit} · {best_sub}</text>
+
+  <!-- 3D Isometric Skyline -->
+  <g>
+    {''.join(polys_svg)}
+    {''.join(labels_svg)}
+  </g>
+
+  <!-- Corner Stats: Bottom-Left (Longest streak + Current streak) -->
+  <text x="28" y="242" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">Longest streak</text>
+  <text x="28" y="272" fill="#39d353" font-size="28" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{longest_days} <tspan fill="#e2e8f0" font-size="13" font-weight="400">{longest_unit}</tspan></text>
+  <text x="28" y="288" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">{longest_sub}</text>
+
+  <text x="28" y="316" fill="#8b949e" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">Current streak</text>
+  <text x="28" y="346" fill="#39d353" font-size="28" font-weight="700" font-family="Segoe UI, Ubuntu, sans-serif">{curr_days} <tspan fill="#e2e8f0" font-size="13" font-weight="400">{curr_unit}</tspan></text>
+  <text x="28" y="362" fill="#94a3b8" font-size="11" font-family="Segoe UI, Ubuntu, sans-serif">{curr_sub}</text>
+
+  <!-- Bottom-right legend -->
+  {''.join(legend_svg)}
+</svg>
+"""
+    return svg
+
+
 def replace_block(text: str, start_marker: str, end_marker: str, replacement: str) -> str:
     pattern = re.compile(re.escape(start_marker) + r".*?" + re.escape(end_marker), flags=re.DOTALL)
     if not pattern.search(text):
@@ -760,6 +1076,15 @@ def main() -> int:
 
     METRICS_SVG_PATH.parent.mkdir(parents=True, exist_ok=True)
     METRICS_SVG_PATH.write_text(metrics_svg, encoding="utf-8")
+
+    cal_days = fetch_contribution_calendar(username, token)
+    skyline_svg = render_skyline_svg(cal_days)
+    if skyline_svg:
+        SKYLINE_SVG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SKYLINE_SVG_PATH.write_text(skyline_svg, encoding="utf-8")
+        print(f"Skyline SVG updated ({sum(d['count'] for d in cal_days)} contributions across {len(cal_days)} days)")
+    else:
+        print("Skyline SVG skipped (no GraphQL calendar data)")
 
     original = README_PATH.read_text(encoding="utf-8")
     updated = replace_block(original, STACK_START, STACK_END, stack_md)

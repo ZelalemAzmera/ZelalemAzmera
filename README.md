@@ -31,7 +31,7 @@
 </p>
 
 <p align="center">
-  <img height="280em" src="https://www.gitskins.com/api/section/heatmap?username=zelalemazmera&theme=github-dark&mode=dark" alt="Contribution Activity" />
+  <img src="./assets/contribution-skyline.svg" alt="Zelalem Azmera 3D Contribution Skyline" width="100%" />
 </p>
 
 <p align="center">
